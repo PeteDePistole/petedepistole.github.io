@@ -466,12 +466,14 @@ let AC = null, SR = 48000;
 function ac() {
   if (!AC) {
     const C = window.AudioContext || window.webkitAudioContext;
-    AC = new C({ latencyHint: 'playback' });
+    try { AC = new C({ latencyHint: 'playback', sampleRate: 48000 }); }
+    catch (e) { try { AC = new C({ latencyHint: 'playback' }); } catch (e2) { AC = new C(); } }
     SR = AC.sampleRate;
   }
   return AC;
 }
-const SRC = new Map();   // puheäänitteet: id -> {id,len,data:Int16Array,peaks,rms,nb}
+const SRC = new Map();   // puheäänitteet: id -> {id,len,data:Float32Array|Int16Array,sc,peaks,rms,nb}
+const scaleOf = d => d instanceof Float32Array ? 1 : 1 / 32768;
 const MUS = new Map();   // taustamusiikit: id -> {L,R,len}
 
 class GrowF {
@@ -479,17 +481,17 @@ class GrowF {
   push(v) { if (this.n === this.a.length) { const b = new Float32Array(this.a.length * 2); b.set(this.a); this.a = b; } this.a[this.n++] = v; }
 }
 function analyze(d) {
-  const nb = Math.ceil(d.length / BUCKET), P = new Float32Array(nb), R = new Float32Array(nb);
+  const sc = scaleOf(d), nb = Math.ceil(d.length / BUCKET), P = new Float32Array(nb), R = new Float32Array(nb);
   for (let b = 0; b < nb; b++) {
     let m = 0, s = 0; const st = b * BUCKET, e = Math.min(d.length, st + BUCKET);
     for (let i = st; i < e; i++) { const v = d[i]; const a = v < 0 ? -v : v; if (a > m) m = a; s += v * v; }
-    P[b] = m / 32768; R[b] = Math.sqrt(s / Math.max(1, e - st)) / 32768;
+    P[b] = m * sc; R[b] = Math.sqrt(s / Math.max(1, e - st)) * sc;
   }
   return { peaks: P, rms: R, nb };
 }
 function makeSource(id, data) {
   const a = analyze(data);
-  const s = { id, len: data.length, data, peaks: a.peaks, rms: a.rms, nb: a.nb };
+  const s = { id, len: data.length, data, sc: scaleOf(data), peaks: a.peaks, rms: a.rms, nb: a.nb };
   SRC.set(id, s); return s;
 }
 function f32ToI16(f) {
@@ -497,16 +499,16 @@ function f32ToI16(f) {
   for (let i = 0; i < f.length; i++) { let v = f[i]; v = v < -1 ? -1 : v > 1 ? 1 : v; o[i] = v < 0 ? v * 32768 : v * 32767; }
   return o;
 }
-function resampleI16(d, from, to) {
+function resample(d, from, to) {
   if (!from || from === to) return d;
-  const ratio = from / to, n = Math.floor(d.length / ratio), o = new Int16Array(n);
+  const ratio = from / to, n = Math.floor(d.length / ratio), o = new d.constructor(n);
   for (let i = 0; i < n; i++) { const x = i * ratio, j = Math.floor(x), f = x - j; const a = d[j], b = d[Math.min(j + 1, d.length - 1)]; o[i] = a + (b - a) * f; }
   return o;
 }
 const CHUNK = () => Math.round(SR * 4);
 async function storePCM(id, data, extra) {
   if (!S.dbOk) return;
-  await DB.put('sources', Object.assign({ id, kind: 'pcm', sr: SR, length: data.length, done: true }, extra || {}));
+  await DB.put('sources', Object.assign({ id, kind: 'pcm', fmt: data instanceof Float32Array ? 'f32' : 'i16', sr: SR, length: data.length, done: true }, extra || {}));
   const C = CHUNK();
   for (let i = 0, k = 0; i < data.length; i += C, k++) await DB.put('chunks', { src: id, idx: k, buf: data.slice(i, i + C).buffer });
 }
@@ -517,10 +519,11 @@ async function loadSource(id) {
   if (!meta) return null;
   const parts = (await DB.chunks(id)) || [];
   parts.sort((a, b) => a.idx - b.idx);
-  let n = 0; parts.forEach(p => n += p.buf.byteLength >> 1);
-  let d = new Int16Array(n), o = 0;
-  for (const p of parts) { const a = new Int16Array(p.buf); d.set(a, o); o += a.length; }
-  d = resampleI16(d, meta.sr, SR);
+  const T = meta.fmt === 'f32' ? Float32Array : Int16Array;
+  let n = 0; parts.forEach(p => n += p.buf.byteLength / T.BYTES_PER_ELEMENT);
+  let d = new T(n), o = 0;
+  for (const p of parts) { const a = new T(p.buf); d.set(a, o); o += a.length; }
+  d = resample(d, meta.sr, SR);
   return makeSource(id, d);
 }
 function decode(ab) {
@@ -864,9 +867,8 @@ function findSeg(segs, s) {
 }
 function renderVoice(T, start, n, out, gain) {
   const F = 96, end = start + n, segs = T.segs; let i = findSeg(segs, start), pos = start;
-  const k0 = gain / 32768;
   while (i < segs.length && pos < end) {
-    const s = segs[i], from = pos - s.g, cnt = Math.min(end, s.g + s.len) - pos;
+    const s = segs[i], from = pos - s.g, cnt = Math.min(end, s.g + s.len) - pos, k0 = gain * s.src.sc;
     const d = s.src.data, base = s.a + from, o = pos - start;
     for (let k = 0; k < cnt; k++) {
       const p = from + k; let v = d[base + k] * k0;
@@ -965,7 +967,11 @@ async function startRec() {
   S.busy = true;
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    // Paras laatu: ei kaiunpoistoa, kohinanvaimennusta eikä automaattista tasonsäätöä (ne käsittelevät ja kaventavat ääntä).
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, sampleSize: { ideal: 24 },
+    } });
   } catch (e) { S.busy = false; micDialog(e); return; }
   try { await resumeP; } catch (e) { }
   if (A.state !== 'running') { try { await A.resume(); } catch (e) { } }
@@ -973,23 +979,24 @@ async function startRec() {
   const sec = cur(), id = uid();
   Object.keys(REC).forEach(k => delete REC[k]);
   Object.assign(REC, {
-    stream, id, secId: sec.id, before: snap(), len: 0, parts: [], cur: new Int16Array(CHUNK()), curN: 0, idx: 0,
+    stream, id, secId: sec.id, before: snap(), len: 0, parts: [], cur: new Float32Array(CHUNK()), curN: 0, idx: 0,
     bN: 0, bPk: 0, bSq: 0, gP: new GrowF(), gR: new GrowF(), level: 0, startLocal: secDur(sec),
     t0: performance.now(), mrParts: [], mr: null,
+    info: (() => { try { return stream.getAudioTracks()[0].getSettings() || {}; } catch (e) { return {}; } })(),
   });
   // Varmistus: Safari ei aina syötä mikrofonia Web Audioon (esim. äänisession vaihtuessa).
   // MediaRecorder tallentaa rinnalla, ja sitä käytetään, jos Web Audio -kaappaus jää vajaaksi.
   if (window.MediaRecorder) {
     try {
-      const mr = new MediaRecorder(stream);
+      let mr; try { mr = new MediaRecorder(stream, { audioBitsPerSecond: 256000 }); } catch (e) { mr = new MediaRecorder(stream); }
       mr.ondataavailable = e => { if (e.data && e.data.size) REC.mrParts.push(e.data); };
       mr.start(1000); REC.mr = mr;
     } catch (e) { REC.mr = null; }
   }
-  const src = { id, len: 0, data: null, peaks: REC.gP.a, rms: REC.gR.a, nb: 0, live: true };
+  const src = { id, len: 0, data: null, sc: 1, peaks: REC.gP.a, rms: REC.gR.a, nb: 0, live: true };
   SRC.set(id, src); REC.src = src;
   REC.clip = { src: id, in: 0, out: 0 }; sec.clips.push(REC.clip);
-  if (S.dbOk) DB.put('sources', { id, kind: 'pcm', sr: SR, length: 0, done: false, entryId: S.entry.id, secId: sec.id }).catch(() => setSave('err'));
+  if (S.dbOk) DB.put('sources', { id, kind: 'pcm', fmt: 'f32', sr: SR, length: 0, done: false, entryId: S.entry.id, secId: sec.id }).catch(() => setSave('err'));
   const inNode = A.createMediaStreamSource(stream);
   const sink = A.createGain(); sink.gain.value = 0; sink.connect(A.destination);
   REC.inNode = inNode; REC.sink = sink;
@@ -1021,14 +1028,14 @@ function flushChunk(final) {
   r.parts.push(part);
   if (S.dbOk) DB.put('chunks', { src: r.id, idx: r.idx, buf: part.buffer.slice(0) }).catch(() => setSave('err'));
   r.idx++;
-  if (!final) { r.cur = new Int16Array(CHUNK()); r.curN = 0; }
+  if (!final) { r.cur = new Float32Array(CHUNK()); r.curN = 0; }
 }
 function onData(f) {
   const r = REC; if (!S.recording || r.stopping) return;
   let lv = 0;
   for (let i = 0; i < f.length; i++) {
     let v = f[i]; v = v < -1 ? -1 : v > 1 ? 1 : v;
-    r.cur[r.curN++] = v < 0 ? v * 32768 : v * 32767;
+    r.cur[r.curN++] = v;
     const a = v < 0 ? -v : v; if (a > r.bPk) r.bPk = a; if (a > lv) lv = a;
     r.bSq += v * v;
     if (++r.bN === BUCKET) { r.gP.push(r.bPk); r.gR.push(Math.sqrt(r.bSq / BUCKET)); r.bPk = 0; r.bSq = 0; r.bN = 0; }
@@ -1051,7 +1058,7 @@ async function stopRec() {
   try { if (r.wake) r.wake.release(); } catch (e) { }
   if (r.bN) { r.gP.push(r.bPk); r.gR.push(Math.sqrt(r.bSq / r.bN)); }
   flushChunk(true);
-  let data = new Int16Array(r.len); let o = 0;
+  let data = new Float32Array(r.len); let o = 0;
   for (const p of r.parts) { data.set(p.subarray(0, Math.min(p.length, r.len - o)), o); o += p.length; if (o >= r.len) break; }
   const s = r.src; s.data = data; s.len = r.len; s.nb = r.gP.n; s.peaks = r.gP.a.slice(0, r.gP.n); s.rms = r.gR.a.slice(0, r.gR.n); s.live = false;
   let usedBackup = false;
@@ -1061,8 +1068,8 @@ async function stopRec() {
       const n = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(n);
       for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
       if (n > r.len) {
-        data = f32ToI16(mono); const a = analyze(data);
-        Object.assign(s, { data, len: data.length, peaks: a.peaks, rms: a.rms, nb: a.nb }); r.len = data.length; usedBackup = true;
+        data = mono; const a = analyze(data);
+        Object.assign(s, { data, sc: 1, len: data.length, peaks: a.peaks, rms: a.rms, nb: a.nb }); r.len = data.length; usedBackup = true;
         if (S.dbOk) { try { await DB.delChunks(r.id); await storePCM(r.id, data, { entryId: S.entry.id, secId: r.secId }); } catch (e) { setSave('err'); } }
       }
     } catch (e) { console.warn('varatallenne', e); }
@@ -1077,7 +1084,7 @@ async function stopRec() {
     if (S.dbOk) { DB.del('sources', r.id).catch(() => { }); DB.delChunks(r.id).catch(() => { }); }
     S.ver++; setSave('saved'); S.view.fit = true; fitView(); renderAll(); return;
   }
-  if (S.dbOk && !usedBackup) { try { await DB.put('sources', { id: r.id, kind: 'pcm', sr: SR, length: r.len, done: true, entryId: S.entry.id, secId: r.secId }); } catch (e) { setSave('err'); } }
+  if (S.dbOk && !usedBackup) { try { await DB.put('sources', { id: r.id, kind: 'pcm', fmt: 'f32', sr: SR, length: r.len, done: true, entryId: S.entry.id, secId: r.secId }); } catch (e) { setSave('err'); } }
   S.hist.past.push(r.before); S.hist.future = [];
   S.view.fit = true;
   changed();
@@ -1100,7 +1107,7 @@ async function importVoice(file) {
     const buf = await decode(await file.arrayBuffer());
     const n = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(n);
     for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
-    const data = f32ToI16(mono), id = uid();
+    const data = mono, id = uid();
     makeSource(id, data);
     try { await storePCM(id, data, { name: file.name }); } catch (e) { setSave('err'); }
     const sec = cur(), off = secOffset(sec.id) + secDur(sec);
@@ -1132,11 +1139,16 @@ async function importMusic(file) {
    Vienti tiedostoksi
    ========================================================= */
 let DL = null;
+let AAC_BR = 0;
 async function aacSupported(ch) {
+  AAC_BR = 0;
   try {
     if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') return false;
-    const r = await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: ch, bitrate: ch === 2 ? 160000 : 96000 });
-    return !!(r && r.supported);
+    for (const br of (ch === 2 ? [256000, 192000, 160000] : [192000, 160000, 128000])) {
+      const r = await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: ch, bitrate: br });
+      if (r && r.supported) { AAC_BR = br; return true; }
+    }
+    return false;
   } catch (e) { return false; }
 }
 function loadScript(src) {
@@ -1147,11 +1159,11 @@ function loadScript(src) {
   });
 }
 function wavHeader(frames, ch) {
-  const b = new ArrayBuffer(44), v = new DataView(b), bytes = frames * ch * 2;
+  const b = new ArrayBuffer(44), v = new DataView(b), bytes = frames * ch * 3;
   const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
   w(0, 'RIFF'); v.setUint32(4, 36 + bytes, true); w(8, 'WAVE'); w(12, 'fmt ');
   v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, SR, true);
-  v.setUint32(28, SR * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true);
+  v.setUint32(28, SR * ch * 3, true); v.setUint16(32, ch * 3, true); v.setUint16(34, 24, true);
   w(36, 'data'); v.setUint32(40, bytes, true);
   return b;
 }
@@ -1164,7 +1176,7 @@ async function renderExport(format, onProg, abort) {
     const mux = new Mp4Muxer.Muxer({ target, audio: { codec: 'aac', numberOfChannels: ch, sampleRate: SR }, fastStart: 'in-memory' });
     let err = null;
     const enc = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: e => { err = e; } });
-    enc.configure({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: ch, bitrate: ch === 2 ? 160000 : 96000 });
+    enc.configure({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: ch, bitrate: AAC_BR || (ch === 2 ? 256000 : 192000) });
     let k = 0;
     for (let s = 0; s < total; s += B, k++) {
       if (err) throw err; if (abort.v) throw new Error('abort');
@@ -1183,9 +1195,12 @@ async function renderExport(format, onProg, abort) {
   for (let s = 0; s < total; s += B, k++) {
     if (abort.v) throw new Error('abort');
     const n = Math.min(B, total - s); mixBlock(T, s, n, L, R, g);
-    const o = new Int16Array(n * ch);
-    if (ch === 1) for (let i = 0; i < n; i++) { const v = L[i]; o[i] = v < 0 ? Math.max(-32768, v * 32768) : Math.min(32767, v * 32767); }
-    else for (let i = 0; i < n; i++) { const a = L[i], b = R[i]; o[2 * i] = a < 0 ? Math.max(-32768, a * 32768) : Math.min(32767, a * 32767); o[2 * i + 1] = b < 0 ? Math.max(-32768, b * 32768) : Math.min(32767, b * 32767); }
+    const o = new Uint8Array(n * ch * 3); let w = 0;
+    for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) {
+      const v = c ? R[i] : L[i];
+      let q = Math.round(v * 8388607); q = q > 8388607 ? 8388607 : q < -8388608 ? -8388608 : q;
+      o[w++] = q & 255; o[w++] = (q >> 8) & 255; o[w++] = (q >> 16) & 255;
+    }
     parts.push(o.buffer); onProg(s / total);
     if (k % 6 === 0) await sleep(0);
   }
@@ -1375,7 +1390,8 @@ function renderClock() {
   $('#cT').innerHTML = esc(s.slice(0, i)) + '<small>' + esc(s.slice(i)) + '</small>';
   if (S.recording) {
     const sec = S.entry.sections.find(x => x.id === REC.secId);
-    $('#cS').textContent = 'Äänitetään · ' + (sec ? sec.name : '');
+    const inf = REC.info || {}, raw = !(inf.echoCancellation || inf.noiseSuppression || inf.autoGainControl);
+    $('#cS').textContent = 'Äänitetään · ' + (sec ? sec.name : '') + ' · ' + String(Math.round(SR / 100) / 10).replace('.', ',') + ' kHz · 32-bit · ' + (raw ? 'raaka ääni' : 'käsitelty');
     $('#meterI').style.width = clamp((lin2db(REC.level) + 54) / 54, 0, 1) * 100 + '%';
   } else {
     const T = epDur(), sec = cur();
@@ -1564,7 +1580,7 @@ async function recover(entries) {
     const metas = (await DB.all('sources')) || [];
     for (const m of metas) {
       if (m.kind !== 'pcm' || m.done !== false) continue;
-      const parts = (await DB.chunks(m.id)) || []; let len = 0; parts.forEach(p => len += p.buf.byteLength >> 1);
+      const parts = (await DB.chunks(m.id)) || []; let len = 0; const bps = m.fmt === 'f32' ? 4 : 2; parts.forEach(p => len += p.buf.byteLength / bps);
       m.done = true; m.length = len; await DB.put('sources', m);
       const e = entries.find(x => x.id === m.entryId);
       if (e && len > (m.sr || SR) * 0.3 && !e.sections.some(s => s.clips.some(c => c.src === m.id))) {
@@ -1613,15 +1629,15 @@ async function openExport() {
   const aac = await aacSupported(ch);
   const st = { fmt: aac ? 'm4a' : 'wav', abort: { v: false }, blob: null, name: '' };
   const sc = el('div', 'scrim'), sh = el('div', 'sheet'); sh.setAttribute('role', 'dialog'); sc.appendChild(sh); document.body.appendChild(sc);
-  const sizeOf = f => f === 'm4a' ? D * (ch === 2 ? 160000 : 96000) / 8 : D * SR * 2 * ch;
+  const sizeOf = f => f === 'm4a' ? D * (AAC_BR || 160000) / 8 : D * SR * 3 * ch;
   const close = () => { st.abort.v = true; sc.remove(); };
   sc.onclick = e => { if (e.target === sc && !st.running) close(); };
   function view(state, p) {
     if (state === 'choose') {
       sh.innerHTML = `<div><h3>Vie nauhoitus</h3><div class="sub">${fmt(D)} · ${plural(S.entry.sections.length, 'osio', 'osiota')}${music ? ' · taustamusiikki mukana' : ''}</div></div>
       <div class="opt">
-        ${aac ? `<button class="choice${st.fmt === 'm4a' ? ' on' : ''}" data-f="m4a"><i class="rd"></i><div><b>M4A · pieni tiedosto</b><span>Sopii podcastiin ja jakamiseen${DL ? ' (tallentuu .mp4-äänenä)' : ''}</span></div><span class="sz">≈ ${fmtMB(sizeOf('m4a'))}</span></button>` : ''}
-        <button class="choice${st.fmt === 'wav' ? ' on' : ''}" data-f="wav"><i class="rd"></i><div><b>WAV · häviötön</b><span>Paras laatu jatkokäsittelyyn${DL ? ' (pakataan .zip-tiedostoon)' : ''}</span></div><span class="sz">≈ ${fmtMB(sizeOf('wav'))}</span></button>
+        ${aac ? `<button class="choice${st.fmt === 'm4a' ? ' on' : ''}" data-f="m4a"><i class="rd"></i><div><b>M4A · ${Math.round(AAC_BR / 1000)} kbps</b><span>Pieni tiedosto podcastiin ja jakamiseen${DL ? ' (tallentuu .mp4-äänenä)' : ''}</span></div><span class="sz">≈ ${fmtMB(sizeOf('m4a'))}</span></button>` : ''}
+        <button class="choice${st.fmt === 'wav' ? ' on' : ''}" data-f="wav"><i class="rd"></i><div><b>WAV · häviötön 24-bit</b><span>Täysi laatu, ${String(SR / 1000).replace('.', ',')} kHz${DL ? ' (pakataan .zip-tiedostoon)' : ''}</span></div><span class="sz">≈ ${fmtMB(sizeOf('wav'))}</span></button>
       </div>
       <button class="switch${S.entry.normalize ? ' on' : ''}" id="xNorm"><i class="tr"></i><div><b>Tasaa äänenvoimakkuus</b><span>Nostaa puheen podcast-tasolle ja estää säröt</span></div></button>
       ${aac ? '' : '<div class="note">Tämä selain ei osaa pakata M4A-muotoon, joten vienti tehdään WAV-muodossa.</div>'}
