@@ -1017,10 +1017,10 @@ async function startRec() {
   S.recording = true; S.busy = false;
   A.onstatechange = () => { if (S.recording && A.state !== 'running' && A.state !== 'closed') A.resume().catch(() => { }); };
   setTimeout(() => { if (S.recording && REC.id === id && REC.len === 0) { REC.dead = true; A.resume().catch(() => { }); } }, 1500);
-  try { if (navigator.wakeLock) REC.wake = await navigator.wakeLock.request('screen'); } catch (e) { }
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
   document.body.classList.add('recording');
   setSave('rec'); recView(); renderAll(); loop();
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (S.recording && REC.id === id) REC.wake = w; else w.release(); }).catch(() => { }); } catch (e) { }
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { }
 }
 function flushChunk(final) {
   const r = REC; if (!r.curN) return;
@@ -1046,36 +1046,52 @@ function onData(f) {
   const s = r.src; s.len = r.len; s.nb = r.gP.n; s.peaks = r.gP.a; s.rms = r.gR.a;
   r.clip.out = r.len / SR; S.ver++;
 }
+function withTimeout(p, ms) { return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('aikakatkaisu')), ms))]); }
 async function stopRec() {
   const r = REC; if (!S.recording || r.stopping) return;
+  // 1) Pysäytä heti: painallus näkyy välittömästi, mikrofoni sammuu ja uusia näytteitä ei enää oteta.
   r.stopping = true;
-  if (r.mr && r.mr.state !== 'inactive') {
-    await new Promise(res => { const t = setTimeout(res, 2000); r.mr.onstop = () => { clearTimeout(t); res(); }; try { r.mr.stop(); } catch (e) { clearTimeout(t); res(); } });
-  }
   const wall = (performance.now() - r.t0) / 1000;
+  S.recording = false; S.busy = true;
+  document.body.classList.remove('recording');
+  try { if (r.proc.port) r.proc.port.onmessage = null; else r.proc.onaudioprocess = null; } catch (e) { }
+  try { r.inNode.disconnect(); r.proc.disconnect(); r.sink.disconnect(); } catch (e) { }
+  const needBackup = r.mr && r.len / SR < wall * 0.5;
+  let mrDone = Promise.resolve();
+  if (r.mr && r.mr.state !== 'inactive') {
+    mrDone = new Promise(res => { const t = setTimeout(res, 1500); r.mr.onstop = () => { clearTimeout(t); res(); }; try { r.mr.stop(); } catch (e) { clearTimeout(t); res(); } });
+  }
   try { r.stream.getTracks().forEach(t => t.stop()); } catch (e) { }
-  try { r.inNode.disconnect(); r.proc.disconnect(); r.sink.disconnect(); if (r.proc.port) r.proc.port.onmessage = null; } catch (e) { }
   try { if (r.wake) r.wake.release(); } catch (e) { }
-  if (r.bN) { r.gP.push(r.bPk); r.gR.push(Math.sqrt(r.bSq / r.bN)); }
+  setSave('saving');
+  const slow = setTimeout(() => showLoading('Tallennetaan äänitystä…'), 400);
+  if (r.bN) { r.gP.push(r.bPk); r.gR.push(Math.sqrt(r.bSq / r.bN)); r.bN = 0; }
   flushChunk(true);
   let data = new Float32Array(r.len); let o = 0;
   for (const p of r.parts) { data.set(p.subarray(0, Math.min(p.length, r.len - o)), o); o += p.length; if (o >= r.len) break; }
   const s = r.src; s.data = data; s.len = r.len; s.nb = r.gP.n; s.peaks = r.gP.a.slice(0, r.gP.n); s.rms = r.gR.a.slice(0, r.gR.n); s.live = false;
+  r.clip.out = r.len / SR;
+  renderTransport(); drawAll();
+  // 2) Varatallenne vain, jos Web Audio -kaappaus jäi selvästi vajaaksi (Safarin äänisessio-ongelma).
   let usedBackup = false;
-  if (r.len / SR < wall * 0.7 && r.mrParts.length) {
+  if (needBackup) {
     try {
-      const buf = await decode(await new Blob(r.mrParts, { type: (r.mr && r.mr.mimeType) || 'audio/mp4' }).arrayBuffer());
-      const n = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(n);
-      for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
-      if (n > r.len) {
-        data = mono; const a = analyze(data);
-        Object.assign(s, { data, sc: 1, len: data.length, peaks: a.peaks, rms: a.rms, nb: a.nb }); r.len = data.length; usedBackup = true;
-        if (S.dbOk) { try { await DB.delChunks(r.id); await storePCM(r.id, data, { entryId: S.entry.id, secId: r.secId }); } catch (e) { setSave('err'); } }
+      await mrDone;
+      if (r.mrParts.length) {
+        const ab = await new Blob(r.mrParts, { type: (r.mr && r.mr.mimeType) || 'audio/mp4' }).arrayBuffer();
+        const buf = await withTimeout(decode(ab), 10000 + wall * 100);
+        const n = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(n);
+        for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
+        if (n > r.len) {
+          data = mono; const a = analyze(data);
+          Object.assign(s, { data, sc: 1, len: data.length, peaks: a.peaks, rms: a.rms, nb: a.nb }); r.len = data.length; usedBackup = true;
+          r.clip.out = r.len / SR;
+          if (S.dbOk) { try { await DB.delChunks(r.id); await storePCM(r.id, data, { entryId: S.entry.id, secId: r.secId }); } catch (e) { setSave('err'); } }
+        }
       }
     } catch (e) { console.warn('varatallenne', e); }
   }
-  r.clip.out = r.len / SR;
-  S.recording = false; document.body.classList.remove('recording');
+  clearTimeout(slow); showLoading(false); S.busy = false;
   const sec = S.entry.sections.find(x => x.id === r.secId);
   if (r.len < SR * 0.3) {
     if (sec) sec.clips = sec.clips.filter(c => c !== r.clip);
@@ -1465,7 +1481,7 @@ function moveSection(s, d) {
 async function deleteSection(s) {
   const D = secDur(s);
   if (D > 1) {
-    const ok = await dialog({ title: `Poistetaanko ”${s.name}”?`, body: `Osiossa on ${fmt(D)} ääntä. Myöhemmät osiot siirtyvät taaksepäin. Voit kumota poiston heti sen jälkeen.`, actions: [{ label: 'Peru', v: false }, { label: 'Poista osio', kind: 'danger', v: true }] });
+    const ok = await dialog({ title: `Poistetaanko ”${s.name}”?`, body: `Osiossa on ${fmt(D)} ääntä. Myöhemmät osiot siirtyvät taaksepäin. Poiston voi perua ylälaidan kumoa-nuolella.`, actions: [{ label: 'Peru', v: false }, { label: 'Poista osio', kind: 'danger', v: true }] });
     if (!ok) return;
   }
   edit(() => {
@@ -1474,7 +1490,6 @@ async function deleteSection(s) {
     if (S.secId === s.id) S.secId = (L[i] || L[i - 1]).id;
   });
   fitView(); renderAll();
-  toast('Osio poistettu', { label: 'Kumoa', fn: undo });
 }
 function secMenu(anchor, s, i) {
   const L = S.entry.sections;
@@ -1499,7 +1514,7 @@ function applySilence() {
   toast(`Poistettu ${plural(cnt, 'tauko', 'taukoa')} · ${fmt(tot, true)} lyhyempi`, { label: 'Kumoa', fn: undo });
 }
 function togglePlay() {
-  if (S.recording) return;
+  if (S.recording || S.busy) return;
   if (Player.playing) { Player.stop(); renderAll(); return; }
   let from = S.pos; if (from >= epDur() - 0.05) from = 0;
   S.pos = from; Player.start(Math.round(from * SR));
@@ -1982,7 +1997,7 @@ function frame() {
   if (S.recording) {
     keep = true; const sec = S.entry.sections.find(s => s.id === REC.secId);
     S.pos = secOffset(REC.secId) + secDur(sec); recView();
-    if (frameN % 6 === 0) { renderRail(); renderSecHead(); }
+    if (frameN % 30 === 0) { renderRail(); renderSecHead(); }
   }
   drawWave();
   if (!S.recording || frameN % 6 === 0) drawOverview();
@@ -2005,7 +2020,9 @@ function bindStatic() {
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo; $('#bExport').onclick = openExport;
   $('#zIn').onclick = () => zoomAt(0.5); $('#zOut').onclick = () => zoomAt(2); $('#zFit').onclick = () => { fitView(); drawAll(); renderZoom(); };
   $('#bPlay').onclick = togglePlay; $('#bBack').onclick = () => skip(-10); $('#bFwd').onclick = () => skip(10);
-  $('#bRec').onclick = () => { if (S.recording) stopRec(); else startRec(); };
+  let recTap = 0;
+  const recPress = e => { if (e) e.preventDefault(); const now = Date.now(); if (now - recTap < 450) return; recTap = now; if (S.recording) stopRec(); else startRec(); };
+  $('#bRec').addEventListener('click', recPress);
   $('#fVoice').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importVoice(f); };
   $('#fMusic').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importMusic(f); };
   const ti = $('#eTitle');
