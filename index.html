@@ -56,9 +56,16 @@ svg{display:block;flex:none}
 .icon-btn{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--ink-2);flex:none}
 .icon-btn:active:not(:disabled){background:var(--raised)}
 .new-btn{margin-left:auto;background:var(--raised);color:var(--ink)}
+.exp-btn{background:var(--accent);color:#1d170e}
+.brand-row{min-width:0}
+.brand-row .icon-btn{width:36px;height:36px}
+.brand-row .brand{gap:7px;padding:0 6px 0 2px;min-width:0;flex:0 1 auto}
+.brand-row .brand span{min-width:0;white-space:nowrap;overflow:hidden}
+.brand-row .brand b{font-size:27px}
+.brand-row{gap:5px}
 .entry-head{padding:0 4px;min-width:0}
 .entry-date{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.entry-title{display:block;width:100%;margin:5px 0 4px;background:none;border:0;padding:0;font-family:var(--font-display);font-weight:500;font-size:32px;line-height:1.04;letter-spacing:.003em;color:var(--ink);outline:none;-webkit-user-select:text;user-select:text;resize:none;overflow:hidden;max-height:2.15em;height:1.1em}
+.entry-title{display:block;width:100%;margin:5px 0 0;background:none;border:0;padding:0;font-family:var(--font-display);font-weight:500;font-size:32px;line-height:1.04;letter-spacing:.003em;color:var(--ink);outline:none;-webkit-user-select:text;user-select:text;resize:none;overflow:hidden;max-height:2.15em;height:1.1em}
 .entry-title::placeholder{color:var(--ink-3)}
 .entry-meta{font-size:13px;color:var(--ink-2);font-variant-numeric:tabular-nums}
 .label{display:flex;justify-content:space-between;padding:0 4px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
@@ -92,6 +99,8 @@ svg{display:block;flex:none}
 .tg.on{color:var(--music);border-color:rgba(143,207,182,.38);background:rgba(143,207,182,.09)}
 .tg.solid{background:var(--raised);border-color:transparent;color:var(--ink)}
 .tg.line-in{display:inline-flex;align-items:center;gap:6px;color:var(--ink)}
+.music .toggles{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.music .tg{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:100%}
 .sel{-webkit-appearance:none;appearance:none;width:100%;height:46px;padding:0 40px 0 14px;border-radius:14px;border:1px solid var(--line);color:var(--ink);font-size:16px;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23aca6b7' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 14px center}
 .flabel{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);font-weight:600;margin-bottom:-8px}
 .lvl{display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
@@ -138,10 +147,11 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border:0;border-radiu
 .toolbar{display:flex;align-items:center;gap:8px;flex:none;min-height:44px;overflow-x:auto;scrollbar-width:none}
 .toolbar::-webkit-scrollbar{display:none}
 .tgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.tgrid .btn{height:36px;width:100%;justify-content:flex-start}
+.tgrid .btn{height:36px;width:100%;justify-content:flex-start;padding:0 11px;gap:6px;font-size:13.5px}
 .deck-r .toolbar{flex:0 1 auto;min-width:0}
 .deck-r .toolbar:has(.panel){flex:1}
 .deck-r #bUndo,.deck-r #bRedo{flex:none}
+.deck-r #bRedo{margin-right:18px}
 .toolbar .hint,.toolbar .selinfo{font-size:12.5px;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .toolbar .hint{flex:0 1 auto}
 .toolbar .selinfo{flex:none}
@@ -174,6 +184,7 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border:0;border-radiu
 .rec i{display:block;width:54px;height:54px;border-radius:50%;background:var(--rec);box-shadow:0 6px 26px rgba(255,93,80,.35);transition:width .25s cubic-bezier(.2,.8,.2,1),height .25s cubic-bezier(.2,.8,.2,1),border-radius .25s}
 .rec:active i{transform:scale(.95)}
 body.recording .rec i{width:26px;height:26px;border-radius:7px}
+body.rec-arming .rec i{width:26px;height:26px;border-radius:7px;opacity:.6}
 body.recording .rec::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid var(--rec);animation:halo 1.6s ease-out infinite;pointer-events:none}
 body.recording .clock .t{color:var(--rec)}
 body.recording .rail .sections,body.recording .rail .add-sec,body.recording .music,body.recording .toolbar,body.recording .deck-l .play,body.recording .sec-head .btn,body.recording .sec-head .icon-btn,body.recording .brand-row,body.recording .entry-title{opacity:.4;pointer-events:none}
@@ -307,11 +318,11 @@ body.recording .toolbar #bTx{pointer-events:auto}
         <b>Kaiku</b><span>Äänitykset <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
       </button>
       <button class="icon-btn new-btn" id="bNew" aria-label="Uusi nauhoitus" title="Uusi nauhoitus"></button>
+      <button class="icon-btn exp-btn" id="bExport" aria-label="Vie tiedostoksi" title="Vie tiedostoksi"></button>
     </div>
     <div class="entry-head">
       <div class="entry-date" id="eDate"></div>
       <textarea class="entry-title" id="eTitle" rows="1" placeholder="Äänityksen nimi" aria-label="Nauhoituksen nimi" maxlength="80" autocomplete="off" spellcheck="false"></textarea>
-      <div class="entry-meta" id="eMeta"></div>
     </div>
     <div class="label"><span>Osiot</span><span id="secCount"></span></div>
     <ol class="sections" id="secList"></ol>
@@ -327,7 +338,6 @@ body.recording .toolbar #bTx{pointer-events:auto}
       <span class="d" id="shDur"></span>
       <span class="spacer"></span>
       <div class="chip" id="saveChip"><i class="led"></i><span>Tallennettu</span></div>
-      <button class="btn primary" id="bExport"></button>
     </div>
     <div class="wave" id="wave" aria-label="Osion aaltomuoto: napauta siirtääksesi toistokohtaa, vedä valitaksesi pätkän">
       <canvas id="wC"></canvas>
@@ -428,7 +438,7 @@ const IC = {
   spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
   denoise: '<path d="M3 15c1.5 0 1.5-3 3-3s1.5 3 3 3 1.5-3 3-3"/><path d="M17 4l1 2.6 2.6 1-2.6 1L17 11l-1-2.4-2.6-1 2.6-1z"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
-  plug: '<path d="M9 2.5v5M15 2.5v5"/><path d="M6 7.5h12v3.5a6 6 0 0 1-12 0z"/><path d="M12 17v4.5"/>',
+  plug: '<path d="M11 5.5V3.8a1 1 0 0 1 2 0v1.7"/><path d="M10.5 5.5h3v6h-3z"/><path d="M10.5 7.6h3M10.5 9.5h3"/><path d="M9 11.5h6v5.5a1.2 1.2 0 0 1-1.2 1.2h-3.6A1.2 1.2 0 0 1 9 17z"/><path d="M12 18.2v3.6"/>',
   book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/>',
 };
 const icon = (n, s = 22, sw = 1.8) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]}</svg>`;
@@ -746,7 +756,7 @@ function setSave(st) {
   S.saveState = st; if (st === 'saved') S.savedAt = Date.now();
   const c = $('#saveChip'); if (!c) return;
   const txt = {
-    saved: 'Tallennettu laitteelle' + (S.savedAt ? ' ' + fiTime.format(new Date(S.savedAt)) : ''),
+    saved: 'Tallennettu',
     saving: 'Tallennetaan…', memory: 'Esikatselu: muutokset eivät säily', err: 'Tallennus epäonnistui – vie tiedostoksi', rec: 'Äänitetään – tallentuu jatkuvasti',
   }[st];
   c.className = 'chip ' + ({ saved: '', saving: 'st-busy', memory: 'st-warn', err: 'st-err', rec: 'st-rec' }[st]);
@@ -1005,7 +1015,7 @@ async function startRec() {
   if (S.recording || S.busy) return;
   const A = ac(); const resumeP = A.resume ? A.resume() : Promise.resolve();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micDialog(); return; }
-  S.busy = true;
+  S.busy = true; S.starting = true; S.stopPending = false; document.body.classList.add('rec-arming');
   txStart();
   let stream;
   try {
@@ -1014,7 +1024,7 @@ async function startRec() {
       echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, sampleSize: { ideal: 24 },
     } });
-  } catch (e) { S.busy = false; txStop(true); micDialog(e); return; }
+  } catch (e) { S.busy = false; S.starting = false; S.stopPending = false; document.body.classList.remove('rec-arming'); txStop(true); micDialog(e); return; }
   try { await resumeP; } catch (e) { }
   if (A.state !== 'running') { try { await A.resume(); } catch (e) { } }
   Player.stop(); closeSilence(); S.sel = null; S.frozen = stats();
@@ -1056,11 +1066,13 @@ async function startRec() {
     inNode.connect(sp); sp.connect(sink); REC.proc = sp;
   }
   stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (S.recording) stopRec(); }));
-  S.recording = true; S.busy = false;
+  S.recording = true; S.busy = false; S.starting = false; document.body.classList.remove('rec-arming');
   A.onstatechange = () => { if (S.recording && A.state !== 'running' && A.state !== 'closed') A.resume().catch(() => { }); };
   setTimeout(() => { if (S.recording && REC.id === id && REC.len === 0) { REC.dead = true; A.resume().catch(() => { }); } }, 1500);
   document.body.classList.add('recording');
   setSave('rec'); recView(); renderAll(); loop();
+  // Jos nappia painettiin uudelleen käynnistyksen aikana, pysäytetään heti.
+  if (S.stopPending) { S.stopPending = false; setTimeout(stopRec, 0); }
   try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (S.recording && REC.id === id) REC.wake = w; else w.release(); }).catch(() => { }); } catch (e) { }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { }
 }
@@ -1492,7 +1504,6 @@ function renderRail() {
   $('#eDate').textContent = cap(fiWd.format(created)) + ' ' + fiDay.format(created) + ' · klo ' + fiTime.format(created);
   const ti = $('#eTitle'); if (document.activeElement !== ti) ti.value = e.title || ''; fitTitle();
   const n = e.sections.length;
-  $('#eMeta').textContent = plural(n, 'osio', 'osiota') + ' · ' + fmt(epDur()) + (e.music ? ' · taustamusiikki' : '');
   $('#secCount').textContent = '';
   const list = $('#secList'); list.innerHTML = '';
   e.sections.forEach((s, i) => {
@@ -1601,7 +1612,7 @@ function renderClock() {
     $('#meterI').style.width = clamp((lin2db(REC.level) + 54) / 54, 0, 1) * 100 + '%';
   } else {
     const T = epDur(), sec = cur();
-    $('#cS').textContent = T > 0 ? `/ ${fmt(T)} · ${sec.name}` : 'Valmiina äänittämään';
+    $('#cS').textContent = T > 0 ? `/ ${fmt(T)} · ${sec.name}` : '';
   }
 }
 
@@ -1912,7 +1923,7 @@ async function renderLibrary() {
   libEl.innerHTML = `<div class="lib-head"><h1>Äänitykset</h1><p>${plural(list.length, 'nauhoitus', 'nauhoitusta')} · ${fmt(total)} ääntä${usage}</p><span class="spacer"></span><button class="btn" id="libClose">${icon('x', 18)}<span>Sulje</span></button></div><div class="grid" id="libGrid"></div>`;
   const g = $('#libGrid', libEl);
   const nw = el('button', 'card new');
-  nw.innerHTML = `<span class="plus">${icon('plus', 22, 2.2)}</span><b>${today ? 'Uusi nauhoitus' : 'Aloita tämä päivä'}</b><span>${cap(fiLong.format(new Date()))}</span>`;
+  nw.innerHTML = `<span class="plus">${icon('plus', 22, 2.2)}</span><b>Uusi äänitys</b><span>${cap(fiLong.format(new Date()))}</span>`;
   nw.onclick = createEntry; g.appendChild(nw);
   list.forEach((e, i) => {
     const c = el('div', 'card' + (e === S.entry ? ' on' : '')); c.style.animationDelay = Math.min(i * 30, 300) + 'ms';
@@ -2599,14 +2610,23 @@ function bindStatic() {
   $('#bAddSec').innerHTML = icon('plus', 18) + '<span>Uusi osio</span>';
   $('#bImpSec').innerHTML = icon('import', 18) + '<span>Tuo äänite</span>'; $('#bImpSec').onclick = () => { closeRailNarrow(); $('#fVoice').click(); };
   $('#bUndo').innerHTML = icon('undo', 20); $('#bRedo').innerHTML = icon('redo', 20);
-  $('#bExport').innerHTML = icon('share', 18) + '<span>Vie<span class="lbl-wide"> tiedostoksi</span></span>';
+  $('#bExport').innerHTML = icon('share', 19);
   $('#bLib').onclick = openLibrary; $('#bNew').onclick = createEntry; $('#bAddSec').onclick = addSection;
   $('#bRail').onclick = () => $('#app').classList.toggle('rail-open');
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo; $('#bExport').onclick = openExport;
   $('#bPlay').onclick = togglePlay;
+  // Äänitysnappi reagoi heti kosketukseen (pointerdown). Click jää vain näppäimistölle, koska
+  // iOS voi hylätä clickin, jos sormi liikahtaa tai napin sisältö muuttuu kesken painalluksen.
   let recTap = 0;
-  const recPress = e => { if (e) e.preventDefault(); const now = Date.now(); if (now - recTap < 450) return; recTap = now; if (S.recording) stopRec(); else startRec(); };
-  $('#bRec').addEventListener('click', recPress);
+  const recPress = () => {
+    const now = Date.now(); if (now - recTap < 300) return; recTap = now;
+    if (S.recording) stopRec();
+    else if (S.starting) S.stopPending = !S.stopPending;
+    else startRec();
+  };
+  const bRec = $('#bRec');
+  bRec.addEventListener('pointerdown', e => { if (e.button !== 0) return; e.preventDefault(); recPress(); });
+  bRec.addEventListener('click', e => { e.preventDefault(); if (e.detail === 0) recPress(); });
   $('#fVoice').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importVoice(f); };
   $('#fMusic').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importMusic(f); };
   const ti = $('#eTitle');
