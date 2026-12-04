@@ -185,6 +185,7 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border:0;border-radiu
 .rec:active i{transform:scale(.95)}
 body.recording .rec i{width:26px;height:26px;border-radius:7px}
 body.rec-arming .rec i{width:26px;height:26px;border-radius:7px;opacity:.6}
+.rec{touch-action:none}
 body.recording .rec::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid var(--rec);animation:halo 1.6s ease-out infinite;pointer-events:none}
 body.recording .clock .t{color:var(--rec)}
 body.recording .rail .sections,body.recording .rail .add-sec,body.recording .music,body.recording .toolbar,body.recording .deck-l .play,body.recording .sec-head .btn,body.recording .sec-head .icon-btn,body.recording .brand-row,body.recording .entry-title{opacity:.4;pointer-events:none}
@@ -503,7 +504,7 @@ let AC = null, SR = 48000;
 function ac() {
   if (!AC) {
     const C = window.AudioContext || window.webkitAudioContext;
-    try { AC = new C({ latencyHint: 'playback', sampleRate: 48000 }); }
+    try { AC = new C({ latencyHint: 'playback', sampleRate: SR }); }
     catch (e) { try { AC = new C({ latencyHint: 'playback' }); } catch (e2) { AC = new C(); } }
     SR = AC.sampleRate;
   }
@@ -1009,6 +1010,16 @@ function loadWorklet(A) {
   return workletP;
 }
 const REC = {};
+// iOS: äänityksen aikana Safari pitää äänen "play-and-record"-tilassa, joka ohjaa toiston USB-laitteeseen.
+// Äänitystilaan ei kosketa (muuten USB-mikki voi jäädä mykkänä). Vasta äänityksen jälkeen tila palautetaan
+// automaattiseksi ja äänikonteksti suljetaan, jotta toisto noudattaa taas järjestelmän valintaa (Ohjauskeskus / AirPlay).
+function setSession(t) { try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch (e) { } }
+function releaseAudio() {
+  setSession('auto');
+  const old = AC; if (!old) return;
+  AC = null; workletP = null;
+  try { old.onstatechange = null; const p = old.close(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
+}
 function isFramed() { try { return window.self !== window.top; } catch (e) { return true; } }
 
 async function startRec() {
@@ -1020,13 +1031,14 @@ async function startRec() {
   let stream;
   try {
     // Paras laatu: ei kaiunpoistoa, kohinanvaimennusta eikä automaattista tasonsäätöä (ne käsittelevät ja kaventavat ääntä).
-    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+    stream = await withTimeout(navigator.mediaDevices.getUserMedia({ audio: {
       echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, sampleSize: { ideal: 24 },
-    } });
+    } }), 30000);
   } catch (e) { S.busy = false; S.starting = false; S.stopPending = false; document.body.classList.remove('rec-arming'); txStop(true); micDialog(e); return; }
-  try { await resumeP; } catch (e) { }
-  if (A.state !== 'running') { try { await A.resume(); } catch (e) { } }
+  // Aikarajat: iOS voi jättää nämä lupaukset ikuisesti kesken, jolloin sovellus jäisi jumiin.
+  try { await withTimeout(resumeP, 1500); } catch (e) { }
+  if (A.state !== 'running') { try { await withTimeout(A.resume(), 1500); } catch (e) { } }
   Player.stop(); closeSilence(); S.sel = null; S.frozen = stats();
   const sec = cur(), id = uid();
   Object.keys(REC).forEach(k => delete REC[k]);
@@ -1055,7 +1067,7 @@ async function startRec() {
   REC.inNode = inNode; REC.sink = sink;
   try {
     if (!A.audioWorklet || typeof AudioWorkletNode === 'undefined') throw new Error('no worklet');
-    await loadWorklet(A);
+    await withTimeout(loadWorklet(A), 4000);
     const w = new AudioWorkletNode(A, 'kaiku-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
     w.port.onmessage = e => onData(e.data);
     inNode.connect(w); w.connect(sink); REC.proc = w;
@@ -1117,6 +1129,7 @@ async function stopRec() {
     mrDone = new Promise(res => { const t = setTimeout(res, 1500); r.mr.onstop = () => { clearTimeout(t); res(); }; try { r.mr.stop(); } catch (e) { clearTimeout(t); res(); } });
   }
   try { r.stream.getTracks().forEach(t => t.stop()); } catch (e) { }
+  releaseAudio();
   try { if (r.wake) r.wake.release(); } catch (e) { }
   setSave('saving');
   const slow = setTimeout(() => showLoading('Tallennetaan äänitystä…'), 400);
@@ -1185,6 +1198,7 @@ function mrTeardown() {
   try { if (MR.node) { if (MR.node.port) MR.node.port.onmessage = null; else MR.node.onaudioprocess = null; MR.node.disconnect(); } } catch (e) { }
   try { if (MR.inNode) MR.inNode.disconnect(); if (MR.sink) MR.sink.disconnect(); } catch (e) { }
   try { if (MR.stream) MR.stream.getTracks().forEach(t => t.stop()); } catch (e) { }
+  if (MR.stream) releaseAudio();
   Object.assign(MR, { stream: null, inNode: null, node: null, sink: null, rec: false, lvL: 0, lvR: 0 });
 }
 async function mrOpen(deviceId) {
@@ -2625,7 +2639,12 @@ function bindStatic() {
     else startRec();
   };
   const bRec = $('#bRec');
-  bRec.addEventListener('pointerdown', e => { if (e.button !== 0) return; e.preventDefault(); recPress(); });
+  // Kosketuksessa vain pointerup antaa sivulle käyttäjän luvan (mikrofoni, äänikonteksti). Pointer capture
+  // varmistaa, että vapautus rekisteröidään, vaikka sormi liukuisi napin reunan yli.
+  let recPtr = null;
+  bRec.addEventListener('pointerdown', e => { if (e.button !== 0) return; recPtr = e.pointerId; try { bRec.setPointerCapture(e.pointerId); } catch (er) { } });
+  bRec.addEventListener('pointerup', e => { if (recPtr !== e.pointerId) return; recPtr = null; e.preventDefault(); recPress(); });
+  bRec.addEventListener('pointercancel', () => { recPtr = null; });
   bRec.addEventListener('click', e => { e.preventDefault(); if (e.detail === 0) recPress(); });
   $('#fVoice').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importVoice(f); };
   $('#fMusic').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importMusic(f); };
