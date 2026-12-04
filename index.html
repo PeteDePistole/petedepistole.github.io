@@ -186,6 +186,7 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border:0;border-radiu
 body.recording .rec i{width:26px;height:26px;border-radius:7px}
 body.rec-arming .rec i{width:26px;height:26px;border-radius:7px;opacity:.6}
 .rec{touch-action:none}
+body.recording #bMic,body.rec-arming #bMic{opacity:.4;pointer-events:none}
 body.recording .rec::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid var(--rec);animation:halo 1.6s ease-out infinite;pointer-events:none}
 body.recording .clock .t{color:var(--rec)}
 body.recording .rail .sections,body.recording .rail .add-sec,body.recording .music,body.recording .toolbar,body.recording .deck-l .play,body.recording .sec-head .btn,body.recording .sec-head .icon-btn,body.recording .brand-row,body.recording .entry-title{opacity:.4;pointer-events:none}
@@ -351,6 +352,7 @@ body.recording .toolbar #bTx{pointer-events:auto}
     <div class="deck-l">
       <button class="play" id="bPlay" aria-label="Toista"></button>
       <button class="rec" id="bRec" aria-label="Aloita äänitys"><i></i></button>
+      <button class="icon-btn" id="bMic" aria-label="Valitse mikrofoni" title="Valitse mikrofoni"></button>
       <div class="clock" aria-live="off">
         <div class="t" id="cT">0:00<small>,0</small></div>
         <div class="s" id="cS"></div>
@@ -435,6 +437,7 @@ const IC = {
   pen: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
   vol: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h10"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',
   text: '<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',
   spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
   denoise: '<path d="M3 15c1.5 0 1.5-3 3-3s1.5 3 3 3 1.5-3 3-3"/><path d="M17 4l1 2.6 2.6 1-2.6 1L17 11l-1-2.4-2.6-1 2.6-1z"/>',
@@ -1020,6 +1023,39 @@ function releaseAudio() {
   AC = null; workletP = null;
   try { old.onstatechange = null; const p = old.close(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
 }
+// Mikrofonin valinta: käyttäjän valitsema laite, muuten automaattisesti USB-/ulkoinen mikki ensin.
+const MIC_C = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, sampleSize: { ideal: 24 } };
+async function micList() { try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) { return []; } }
+const isExternal = d => !!d.label && !BUILTIN.test(d.label) && d.deviceId !== 'default' && d.deviceId !== 'communications';
+async function openMic() {
+  const gum = id => withTimeout(navigator.mediaDevices.getUserMedia({ audio: Object.assign({}, MIC_C, id ? { deviceId: { exact: id } } : {}) }), 30000);
+  const pref = LS.get('kaiku.mic', '');
+  if (pref) { try { return await gum(pref); } catch (e) { if (e && e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError') throw e; } }
+  let devs = await micList(), ext = devs.find(isExternal);
+  if (ext) { try { return await gum(ext.deviceId); } catch (e) { } }
+  const s = await gum(null);
+  if (!devs.some(d => d.label)) {
+    // Lupa saatiin vasta nyt, joten laitteiden nimet näkyvät vasta tässä: vaihda USB-mikkiin, jos sellainen on.
+    devs = await micList(); ext = devs.find(isExternal);
+    let curId = ''; try { curId = s.getAudioTracks()[0].getSettings().deviceId || ''; } catch (e) { }
+    if (ext && ext.deviceId !== curId) { try { const s2 = await gum(ext.deviceId); s.getTracks().forEach(t => t.stop()); return s2; } catch (e) { } }
+  }
+  return s;
+}
+async function micMenu(anchor) {
+  if (S.recording || S.busy) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micDialog(); return; }
+  let devs = await micList();
+  if (!devs.some(d => d.label)) {
+    try { const s = await withTimeout(navigator.mediaDevices.getUserMedia({ audio: true }), 30000); s.getTracks().forEach(t => t.stop()); releaseAudio(); devs = await micList(); }
+    catch (e) { micDialog(e); return; }
+  }
+  const pref = LS.get('kaiku.mic', ''), list = devs.filter(d => d.deviceId !== 'default' && d.deviceId !== 'communications');
+  const auto = !pref || !list.some(d => d.deviceId === pref);
+  const items = [{ icon: auto ? 'check' : 'mic', label: 'Automaattinen (USB-mikki ensin)', fn: () => { LS.set('kaiku.mic', ''); toast('Mikrofoni: automaattinen'); } }];
+  list.forEach((d, i) => items.push({ icon: !auto && d.deviceId === pref ? 'check' : 'mic', label: d.label || ('Mikrofoni ' + (i + 1)), fn: () => { LS.set('kaiku.mic', d.deviceId); toast('Mikrofoni: ' + (d.label || 'valittu')); } }));
+  menu(anchor, items);
+}
 function isFramed() { try { return window.self !== window.top; } catch (e) { return true; } }
 
 async function startRec() {
@@ -1031,10 +1067,7 @@ async function startRec() {
   let stream;
   try {
     // Paras laatu: ei kaiunpoistoa, kohinanvaimennusta eikä automaattista tasonsäätöä (ne käsittelevät ja kaventavat ääntä).
-    stream = await withTimeout(navigator.mediaDevices.getUserMedia({ audio: {
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-      channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, sampleSize: { ideal: 24 },
-    } }), 30000);
+    stream = await openMic();
   } catch (e) { S.busy = false; S.starting = false; S.stopPending = false; document.body.classList.remove('rec-arming'); txStop(true); micDialog(e); return; }
   // Aikarajat: iOS voi jättää nämä lupaukset ikuisesti kesken, jolloin sovellus jäisi jumiin.
   try { await withTimeout(resumeP, 1500); } catch (e) { }
@@ -1049,6 +1082,7 @@ async function startRec() {
     info: (() => { try { return stream.getAudioTracks()[0].getSettings() || {}; } catch (e) { return {}; } })(),
   });
   txBind(id);
+  try { REC.label = stream.getAudioTracks()[0].label || ''; } catch (e) { }
   // Varmistus: Safari ei aina syötä mikrofonia Web Audioon (esim. äänisession vaihtuessa).
   // MediaRecorder tallentaa rinnalla, ja sitä käytetään, jos Web Audio -kaappaus jää vajaaksi.
   if (window.MediaRecorder) {
@@ -1622,7 +1656,7 @@ function renderClock() {
   if (S.recording) {
     const sec = S.entry.sections.find(x => x.id === REC.secId);
     const inf = REC.info || {}, raw = !(inf.echoCancellation || inf.noiseSuppression || inf.autoGainControl);
-    $('#cS').textContent = 'Äänitetään · ' + (sec ? sec.name : '') + ' · ' + String(Math.round(SR / 100) / 10).replace('.', ',') + ' kHz · 32-bit · ' + (raw ? 'raaka ääni' : 'käsitelty');
+    $('#cS').textContent = 'Äänitetään · ' + (sec ? sec.name : '') + ' · ' + (REC.label ? REC.label + ' · ' : '') + String(Math.round(SR / 100) / 10).replace('.', ',') + ' kHz · 32-bit · ' + (raw ? 'raaka ääni' : 'käsitelty');
     $('#meterI').style.width = clamp((lin2db(REC.level) + 54) / 54, 0, 1) * 100 + '%';
   } else {
     const T = epDur(), sec = cur();
@@ -2629,6 +2663,7 @@ function bindStatic() {
   $('#bRail').onclick = () => $('#app').classList.toggle('rail-open');
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo; $('#bExport').onclick = openExport;
   $('#bPlay').onclick = togglePlay;
+  $('#bMic').innerHTML = icon('mic', 21); $('#bMic').onclick = e => micMenu(e.currentTarget);
   // Äänitysnappi reagoi heti kosketukseen (pointerdown). Click jää vain näppäimistölle, koska
   // iOS voi hylätä clickin, jos sormi liikahtaa tai napin sisältö muuttuu kesken painalluksen.
   let recTap = 0;
