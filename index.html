@@ -151,7 +151,7 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border:0;border-radiu
 .deck-r .toolbar{flex:0 1 auto;min-width:0}
 .deck-r .toolbar:has(.panel){flex:1}
 .deck-r #bUndo,.deck-r #bRedo{flex:none}
-.deck-r #bRedo{margin-right:18px}
+.deck-r #bRedo{margin-right:48px}
 .toolbar .hint,.toolbar .selinfo{font-size:12.5px;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .toolbar .hint{flex:0 1 auto}
 .toolbar .selinfo{flex:none}
@@ -1017,12 +1017,12 @@ const REC = {};
 // Äänitystilaan ei kosketa (muuten USB-mikki voi jäädä mykkänä). Vasta äänityksen jälkeen tila palautetaan
 // automaattiseksi ja äänikonteksti suljetaan, jotta toisto noudattaa taas järjestelmän valintaa (Ohjauskeskus / AirPlay).
 function setSession(t) { try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch (e) { } }
-function releaseAudio() {
-  setSession('auto');
+function closeAC() {
   const old = AC; if (!old) return;
   AC = null; workletP = null;
   try { old.onstatechange = null; const p = old.close(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
 }
+function releaseAudio() { setSession('auto'); closeAC(); }
 // Mikrofonin valinta: käyttäjän valitsema laite, muuten automaattisesti USB-/ulkoinen mikki ensin.
 const MIC_C = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, sampleSize: { ideal: 24 } };
 async function micList() { try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) { return []; } }
@@ -1060,7 +1060,6 @@ function isFramed() { try { return window.self !== window.top; } catch (e) { ret
 
 async function startRec() {
   if (S.recording || S.busy) return;
-  const A = ac(); const resumeP = A.resume ? A.resume() : Promise.resolve();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micDialog(); return; }
   S.busy = true; S.starting = true; S.stopPending = false; document.body.classList.add('rec-arming');
   txStart();
@@ -1069,10 +1068,14 @@ async function startRec() {
     // Paras laatu: ei kaiunpoistoa, kohinanvaimennusta eikä automaattista tasonsäätöä (ne käsittelevät ja kaventavat ääntä).
     stream = await openMic();
   } catch (e) { S.busy = false; S.starting = false; S.stopPending = false; document.body.classList.remove('rec-arming'); txStop(true); micDialog(e); return; }
-  // Aikarajat: iOS voi jättää nämä lupaukset ikuisesti kesken, jolloin sovellus jäisi jumiin.
-  try { await withTimeout(resumeP, 1500); } catch (e) { }
+  // Äänikonteksti luodaan vasta, kun mikrofoni on auki: iOS vaihtaa silloin äänisession (ja USB-mikin reitin),
+  // ja sitä ennen luotu konteksti voi jäädä mykkänä. Tämä aiheutti tyhjän ensimmäisen äänityksen.
+  // Aikarajat: iOS voi jättää lupaukset ikuisesti kesken, jolloin sovellus jäisi jumiin.
+  Player.stop(); closeAC();
+  const A = ac();
+  try { await withTimeout(A.resume(), 1500); } catch (e) { }
   if (A.state !== 'running') { try { await withTimeout(A.resume(), 1500); } catch (e) { } }
-  Player.stop(); closeSilence(); S.sel = null; S.frozen = stats();
+  closeSilence(); S.sel = null; S.frozen = stats();
   const sec = cur(), id = uid();
   Object.keys(REC).forEach(k => delete REC[k]);
   Object.assign(REC, {
@@ -1992,7 +1995,7 @@ async function openExport() {
   Player.stop(); renderTransport();
   const music = hasMusic(), ch = music ? 2 : 1, D = epDur();
   const aac = await aacSupported(ch);
-  const st = { fmt: aac ? 'm4a' : 'wav', abort: { v: false }, blob: null, name: '' };
+  const st = { fmt: 'wav', abort: { v: false }, blob: null, name: '' };
   const sc = el('div', 'scrim'), sh = el('div', 'sheet'); sh.setAttribute('role', 'dialog'); sc.appendChild(sh); document.body.appendChild(sc);
   const sizeOf = f => f === 'm4a' ? D * (AAC_BR || 160000) / 8 : D * SR * 3 * ch;
   const close = () => { st.abort.v = true; sc.remove(); };
@@ -2056,7 +2059,8 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } },
   set(k, v) { try { if (v == null || v === '') localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } },
 };
-const txPref = () => LS.get('kaiku.tx', '1') === '1';
+// Oletuksena päällä. Huom: iOS soittaa puheentunnistuksen käynnistyessä ja pysähtyessä järjestelmän äänimerkin, jota sivu ei voi estää.
+const txPref = () => LS.get('kaiku.tx3', '1') === '1';
 let TXR = null;
 function recNow() { return REC.dead ? (performance.now() - REC.t0) / 1000 : (REC.len || 0) / SR; }
 function txStart() {
@@ -2228,7 +2232,7 @@ function renderTx() {
     if (!body) body = `<div class="note">${SpeechR
       ? 'Tekstiä ei vielä ole. Kun äänität, puhe litteroituu tähän automaattisesti suomeksi. Tuotuja ja ennen tätä toimintoa äänitettyjä pätkiä ei litteroida.'
       : 'Tämä selain ei tue puheentunnistusta. Kokeile Safaria tai Chromea.'}</div>`;
-    ft = `<button class="switch${txPref() ? ' on' : ''}" id="txAuto"${SpeechR ? '' : ' disabled'}><i class="tr"></i><div><b>Litteroi äänittäessä</b><span>Suomi · selaimen puheentunnistus${TXS.edit ? '' : ' · napauta tekstiä siirtyäksesi kohtaan'}</span></div></button>
+    ft = `<button class="switch${txPref() ? ' on' : ''}" id="txAuto"${SpeechR ? '' : ' disabled'}><i class="tr"></i><div><b>Litteroi äänittäessä</b><span>Suomi · selaimen puheentunnistus · iPhonessa ja iPadissa kuuluu äänimerkki, kun äänitys alkaa ja loppuu</span></div></button>
       <div class="acts"><button class="btn ghost" id="txEdit"${hasText && !S.recording ? '' : ' disabled'}>${TXS.edit ? icon('check', 18) + '<span>Valmis</span>' : icon('pen', 18) + '<span>Korjaa tekstiä</span>'}</button><button class="btn" id="txCopy"${hasText ? '' : ' disabled'}>${icon('copy', 18)}<span>Kopioi</span></button><button class="btn" id="txSave"${hasText ? '' : ' disabled'}>${icon('share', 18)}<span>.txt</span></button></div>`;
   } else {
     const key = LS.get('kaiku.key', '');
@@ -2270,7 +2274,7 @@ function renderTx() {
         };
       } else s.onclick = () => txSeek(+s.dataset.a);
     });
-    const au = $('#txAuto'); if (au) au.onclick = () => { LS.set('kaiku.tx', txPref() ? '0' : '1'); renderTx(); };
+    const au = $('#txAuto'); if (au) au.onclick = () => { LS.set('kaiku.tx3', txPref() ? '0' : '1'); renderTx(); };
     const ed = $('#txEdit'); if (ed) ed.onclick = () => { if (TXS.edit && document.activeElement) document.activeElement.blur(); TXS.edit = !TXS.edit; renderTx(); };
     const cp = $('#txCopy'); if (cp) cp.onclick = () => copyText(fullText());
     const sv = $('#txSave'); if (sv) sv.onclick = async () => {
