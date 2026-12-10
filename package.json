@@ -1,0 +1,14 @@
+{
+  "name": "kaiku",
+  "private": true,
+  "description": "Kaiku – äänipäiväkirja ja podcast-äänitys selaimessa (GitHub Pages)",
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes http-server -c-1 -p 8080 .",
+    "test": "node tests/smoke.mjs",
+    "check": "for f in js/*.js; do node --check \"$f\" || exit 1; done"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}
