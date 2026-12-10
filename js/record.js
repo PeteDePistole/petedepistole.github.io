@@ -84,45 +84,120 @@ async function startRec() {
     info: (() => { try { return stream.getAudioTracks()[0].getSettings() || {}; } catch (e) { return {}; } })(),
   });
   txBind(id);
-  try { REC.label = stream.getAudioTracks()[0].label || ''; } catch (e) { }
-  // Varmistus: Safari ei aina syötä mikrofonia Web Audioon (esim. äänisession vaihtuessa).
-  // MediaRecorder tallentaa rinnalla, ja sitä käytetään, jos Web Audio -kaappaus jää vajaaksi.
-  if (window.MediaRecorder) {
-    try {
-      let mr; try { mr = new MediaRecorder(stream, { audioBitsPerSecond: 256000 }); } catch (e) { mr = new MediaRecorder(stream); }
-      mr.ondataavailable = e => { if (e.data && e.data.size) REC.mrParts.push(e.data); };
-      mr.start(1000); REC.mr = mr;
-    } catch (e) { REC.mr = null; }
-  }
+  REC.label = trackLabel(stream);
+  startBackupRec(REC);
   const src = { id, len: 0, data: null, sc: 1, peaks: REC.gP.a, rms: REC.gR.a, nb: 0, live: true };
   SRC.set(id, src); REC.src = src;
   REC.clip = { src: id, in: 0, out: 0 }; sec.clips.push(REC.clip);
   if (S.dbOk) DB.put('sources', { id, kind: 'pcm', fmt: 'f32', sr: SR, length: 0, done: false, entryId: S.entry.id, secId: sec.id }).catch(() => setSave('err'));
-  const inNode = A.createMediaStreamSource(stream);
-  const sink = A.createGain(); sink.gain.value = 0; sink.connect(A.destination);
-  REC.inNode = inNode; REC.sink = sink;
-  try {
-    if (!A.audioWorklet || typeof AudioWorkletNode === 'undefined') throw new Error('no worklet');
-    await withTimeout(loadWorklet(A), 4000);
-    const w = new AudioWorkletNode(A, 'kaiku-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
-    w.port.onmessage = e => onData(e.data);
-    inNode.connect(w); w.connect(sink); REC.proc = w;
-  } catch (e) {
-    workletP = null;
-    const sp = A.createScriptProcessor(4096, 1, 1);
-    sp.onaudioprocess = ev => onData(new Float32Array(ev.inputBuffer.getChannelData(0)));
-    inNode.connect(sp); sp.connect(sink); REC.proc = sp;
-  }
-  stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (S.recording) stopRec(); }));
+  await buildCapture(A, REC);
   S.recording = true; S.busy = false; S.starting = false; document.body.classList.remove('rec-arming');
-  A.onstatechange = () => { if (S.recording && A.state !== 'running' && A.state !== 'closed') A.resume().catch(() => { }); };
-  setTimeout(() => { if (S.recording && REC.id === id && REC.len === 0) { REC.dead = true; A.resume().catch(() => { }); } }, 1500);
+  watchCapture(id);
   document.body.classList.add('recording');
   setSave('rec'); recView(); renderAll(); loop();
   // Jos nappia painettiin uudelleen käynnistyksen aikana, pysäytetään heti.
   if (S.stopPending) { S.stopPending = false; setTimeout(stopRec, 0); }
   try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (S.recording && REC.id === id) REC.wake = w; else w.release(); }).catch(() => { }); } catch (e) { }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { }
+}
+const trackLabel = s => { try { return s.getAudioTracks()[0].label || ''; } catch (e) { return ''; } };
+// Varmistus: Safari ei aina syötä mikrofonia Web Audioon (esim. äänisession vaihtuessa).
+// MediaRecorder tallentaa rinnalla, ja sitä käytetään, jos Web Audio -kaappaus jää vajaaksi.
+function startBackupRec(r) {
+  r.mr = null; r.mrParts = [];
+  if (!window.MediaRecorder) return;
+  try {
+    let mr; try { mr = new MediaRecorder(r.stream, { audioBitsPerSecond: 256000 }); } catch (e) { mr = new MediaRecorder(r.stream); }
+    const parts = r.mrParts;
+    mr.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+    mr.start(1000); r.mr = mr;
+  } catch (e) { r.mr = null; }
+}
+// Mikrofoni → kaappaus (AudioWorklet, varalla ScriptProcessor) → mykkä ulostulo, joka pitää graafin käynnissä.
+async function buildCapture(A, r) {
+  const inNode = A.createMediaStreamSource(r.stream);
+  const sink = A.createGain(); sink.gain.value = 0; sink.connect(A.destination);
+  r.inNode = inNode; r.sink = sink;
+  try {
+    if (!A.audioWorklet || typeof AudioWorkletNode === 'undefined') throw new Error('no worklet');
+    await withTimeout(loadWorklet(A), 4000);
+    const w = new AudioWorkletNode(A, 'kaiku-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
+    w.port.onmessage = e => onData(e.data);
+    inNode.connect(w); w.connect(sink); r.proc = w;
+  } catch (e) {
+    workletP = null;
+    const sp = A.createScriptProcessor(4096, 1, 1);
+    sp.onaudioprocess = ev => onData(new Float32Array(ev.inputBuffer.getChannelData(0)));
+    inNode.connect(sp); sp.connect(sink); r.proc = sp;
+  }
+  const s = r.stream;
+  s.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (S.recording && REC.stream === s && !REC.healing) stopRec(); }));
+  A.onstatechange = () => { if (S.recording && A.state !== 'running' && A.state !== 'closed') A.resume().catch(() => { }); };
+  r.armedAt = performance.now(); r.lastData = 0;
+}
+function detachCapture(r) {
+  try { if (r.proc) { if (r.proc.port) r.proc.port.onmessage = null; else r.proc.onaudioprocess = null; } } catch (e) { }
+  try { r.inNode && r.inNode.disconnect(); } catch (e) { }
+  try { r.proc && r.proc.disconnect(); } catch (e) { }
+  try { r.sink && r.sink.disconnect(); } catch (e) { }
+}
+// Vahtikoira: iOS jättää välillä mikrofonin syötteen tulematta, vaikka äänitys näyttää käynnistyneen
+// (ei näytteitä lainkaan tai pelkkiä digitaalisia nollia). Silloin mikki ja äänikonteksti avataan
+// automaattisesti uudelleen – sama, mitä sovelluksen uudelleenkäynnistys teki käsin.
+const HEAL_MAX = 3;
+function captureDead(r, now) {
+  const since = now - r.armedAt;
+  if (since < 1300) return '';
+  if (!r.lastData) return 'ei näytteitä';
+  if (now - r.lastData > 1500) return 'syöte katkesi';
+  if (r.zeroRun >= SR * 1.5) return 'pelkkää hiljaisuutta';
+  try { const t = r.stream.getAudioTracks()[0]; if (t && t.muted) { r.mutedSince = r.mutedSince || now; if (now - r.mutedSince > 1500) return 'mikki mykistetty'; } else r.mutedSince = 0; } catch (e) { }
+  return '';
+}
+function watchCapture(id) {
+  const tick = () => {
+    const r = REC;
+    if (!S.recording || r.stopping || r.id !== id) return;
+    if (!r.healing) {
+      const why = captureDead(r, performance.now());
+      if (why) {
+        if (!r.len) r.dead = true; // kello kulkee seinäkellon mukaan, kunnes ääntä tulee
+        if ((r.heals || 0) < HEAL_MAX) healCapture(why);
+        else if (!r.deadWarned) { r.deadWarned = true; toast('Mikrofonista ei tule ääntä. Pysäytä äänitys ja kokeile uudelleen.'); }
+      }
+    }
+    setTimeout(tick, 400);
+  };
+  setTimeout(tick, 400);
+}
+async function healCapture(why) {
+  const r = REC, id = r.id;
+  r.healing = true; r.heals = (r.heals || 0) + 1;
+  console.warn('Kaiku: mikrofonin syöte puuttuu (' + why + '), avataan uudelleen · yritys ' + r.heals);
+  // Toisella yrityksellä puheentunnistus pois: iOS:ssä se kilpailee samasta mikrofonista.
+  if (r.heals === 2 && TXR && !TXR.stopped) { txStop(true); toast('Litterointi pois päältä tässä äänityksessä, jotta mikrofoni saatiin toimimaan'); }
+  const alive = () => S.recording && !r.stopping && REC.id === id;
+  try {
+    detachCapture(r);
+    try { if (r.mr && r.mr.state !== 'inactive') { r.mr.ondataavailable = null; r.mr.stop(); } } catch (e) { }
+    try { r.stream.getTracks().forEach(t => t.stop()); } catch (e) { }
+    closeAC();
+    const stream = await openMic();
+    if (!alive()) { stream.getTracks().forEach(t => t.stop()); return; }
+    r.stream = stream; r.label = trackLabel(stream);
+    try { r.info = stream.getAudioTracks()[0].getSettings() || {}; } catch (e) { }
+    const A = ac();
+    try { await withTimeout(A.resume(), 1500); } catch (e) { }
+    if (A.state !== 'running') { try { await withTimeout(A.resume(), 1500); } catch (e) { } }
+    if (!alive()) return;
+    startBackupRec(r);
+    await buildCapture(A, r);
+    r.zeroRun = 0; r.mutedSince = 0;
+    if (!r.len) r.t0 = performance.now(); // mitään ei ole vielä tallentunut: kello alkaa alusta
+  } catch (e) {
+    console.warn('Kaiku: mikrofonin uudelleenavaus epäonnistui', e);
+    r.armedAt = performance.now(); r.lastData = 0;
+  } finally { r.healing = false; }
 }
 function flushChunk(final) {
   const r = REC; if (!r.curN) return;
@@ -144,6 +219,9 @@ function onData(f) {
     if (r.curN === r.cur.length) flushChunk();
   }
   r.len += f.length;
+  r.lastData = performance.now();
+  // Digitaaliset nollat ennen ensimmäistä oikeaa näytettä = mikrofoni ei oikeasti syötä ääntä.
+  if (lv > 1e-7) { r.heard = true; r.zeroRun = 0; r.dead = false; } else if (!r.heard) r.zeroRun = (r.zeroRun || 0) + f.length;
   r.level = Math.max(lv, r.level * 0.85);
   const s = r.src; s.len = r.len; s.nb = r.gP.n; s.peaks = r.gP.a; s.rms = r.gR.a;
   r.clip.out = r.len / SR; S.ver++;
@@ -157,8 +235,7 @@ async function stopRec() {
   const wall = (performance.now() - r.t0) / 1000;
   S.recording = false; S.busy = true;
   document.body.classList.remove('recording');
-  try { if (r.proc.port) r.proc.port.onmessage = null; else r.proc.onaudioprocess = null; } catch (e) { }
-  try { r.inNode.disconnect(); r.proc.disconnect(); r.sink.disconnect(); } catch (e) { }
+  detachCapture(r);
   const needBackup = r.mr && r.len / SR < wall * 0.5;
   let mrDone = Promise.resolve();
   if (r.mr && r.mr.state !== 'inactive') {
@@ -197,7 +274,8 @@ async function stopRec() {
   }
   clearTimeout(slow); showLoading(false); S.busy = false;
   const sec = S.entry.sections.find(x => x.id === r.secId);
-  if (r.len < SR * 0.3) {
+  // Hylätään myös äänitys, jossa ei ollut yhtään oikeaa näytettä (pelkkiä digitaalisia nollia).
+  if (r.len < SR * 0.3 || (!r.heard && !usedBackup)) {
     if (sec) sec.clips = sec.clips.filter(c => c !== r.clip);
     if (S.entry.trans) delete S.entry.trans[r.id];
     if (wall > 1.5) dialog({ title: 'Mikrofonista ei tullut ääntä', body: 'Äänitys käynnistyi, mutta Safari ei antanut mikrofonin ääntä sivulle. Kokeile: sulje muut ääntä käyttävät sovellukset, lataa sivu uudelleen ja paina ● uudelleen. Jos käytät Koti-valikon kuvaketta, kokeile myös suoraan Safarissa.\n\nTekninen tieto: ääni ' + (AC ? AC.state : '-') + ' · varatallenne ' + (r.mr ? (r.mrParts.length + ' palaa') : 'ei tuettu') + ' · ' + Math.round(wall) + ' s' });
